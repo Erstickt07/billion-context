@@ -99,7 +99,6 @@ export async function runLane(inbound: WireProtocol, outbound: WireProtocol, a: 
     const outA = CONVERTERS[outbound];
     const { parsed: parsedIn, req, opts, core, config, prompts, surface, log, session, pluginMode, internalFallback, nativeWindow, model, stream, visibilityMarkers, upstreamOrigin, decide, isReprepare, incrHit } = a;
     const sessionId = session.id;
-    console.error("[DBG9434-ENTRY] runLane inbound=", inbound, "outbound=", outbound, "session=", sessionId, "model=", model, "stream=", stream);
     let parsed = parsedIn as Record<string, unknown>;
 
     // #8970/#6525: read + strip the client msgid carriers before anything reaches upstream.

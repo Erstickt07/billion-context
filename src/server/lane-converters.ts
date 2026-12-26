@@ -198,7 +198,7 @@ export function prepareGoogleCountTokens(
         // refuse loudly, consistent with the lane (this guard makes the
         // egressPlaneGateOn() reads below equivalent to the lane's plane-active).
         if (egressPlaneGateOn() && getStore().egressOpLogStore() === null) {
-            throw new EgressStoreMissingError(egressStoreMissingMessage(sessionId, "countTokens preview", getStore().sidecarDownReason()));
+            throw new EgressStoreMissingError(egressStoreMissingMessage(sessionId, "count_tokens preview", getStore().sidecarDownReason()));
         }
         const { msgs } = googleToCore(parsed, { egressPlaneOn: egressPlaneGateOn() });
         // Read-only preview: the store rides in so placeholder substitution is
