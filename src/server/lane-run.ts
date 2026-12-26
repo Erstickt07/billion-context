@@ -48,7 +48,7 @@ import { egressAuthorityArmed, resolveEgressAuthority, stampEgressRids, egressSw
 import { tryAssembleIncrView, readLastAnchorRid, IncrementalResendError, type IncrAssembledView } from "./egress-incremental.js";
 import { clearEgressPending, findEgressPendingResend, type EgressPendingTurn } from "./egress-pending.js";
 import { makeEgressDeferHandler, recordEgressLaneTurn, serveFromLedger, detectAndRebaseNativeCompaction, runCorePipeline } from "./core-pipeline.js";
-import { EgressAuthorityRejectError, EgressInvariantFaultError, EgressStateCorruptError, EgressStoreMissingError } from "../storage/egress-record.js";
+import { EgressAuthorityRejectError, egressStoreMissingMessage, EgressInvariantFaultError, EgressStateCorruptError, EgressStoreMissingError } from "../storage/egress-record.js";
 import { readFlowSystem } from "../storage/egress-serve.js";
 import { withoutTurnSeparators } from "../turn-separator.js";
 import type { Prepared } from "../server.js";
@@ -99,7 +99,6 @@ export async function runLane(inbound: WireProtocol, outbound: WireProtocol, a: 
     const outA = CONVERTERS[outbound];
     const { parsed: parsedIn, req, opts, core, config, prompts, surface, log, session, pluginMode, internalFallback, nativeWindow, model, stream, visibilityMarkers, upstreamOrigin, decide, isReprepare, incrHit } = a;
     const sessionId = session.id;
-    console.error("[DBG9434-ENTRY] runLane inbound=", inbound, "outbound=", outbound, "session=", sessionId, "model=", model, "stream=", stream);
     let parsed = parsedIn as Record<string, unknown>;
 
     // #8970/#6525: read + strip the client msgid carriers before anything reaches upstream.
@@ -204,9 +203,8 @@ export async function runLane(inbound: WireProtocol, outbound: WireProtocol, a: 
         // rule 0 / #8991 we refuse the turn instead. When a store IS present this is
         // identical to egressPlaneGateOn() — no behavior change on the normal path.
         const egressOpLog = getStore().egressOpLogStore();
-        console.error("[DBG9434] guard reached: gate=", egressPlaneGateOn(), "store=", egressOpLog === null ? "null" : "present", "session=", sessionId);
         if (egressPlaneGateOn() && egressOpLog === null) {
-            throw new EgressStoreMissingError("[" + sessionId + "] egress plane gated ON but no op-log store available — refusing to run with a broken identity model (rule 0 / #8991: no silent degradation; set BILI_ROLLOUT_EGRESS_PLANE=0 to disable the plane, or provide an op-log store) (#9434)");
+            throw new EgressStoreMissingError(egressStoreMissingMessage(sessionId, "turn", getStore().sidecarDownReason()));
         }
         const egressPlaneActive = egressPlaneGateOn() && egressOpLog !== null;
         const coreOut = incrView !== undefined
@@ -247,13 +245,14 @@ export async function runLane(inbound: WireProtocol, outbound: WireProtocol, a: 
         let egTailFrom = -1;
         if (!isTitleGen && egressPlaneActive) {
             egressArmed = egressAuthorityArmed({ sideRequest: isTitleGen, internalFallback });
-            const st = getStore().egressOpLogStore();
-            if (st) {
-                egressAuth = resolveEgressAuthority({ session, st, sessionId, core: msgs, log, armed: egressArmed });
-                if (egressArmed && egressAuth.swappedCore !== null) {
-                    const swap = egressSwapConsume({ swappedCore: egressAuth.swappedCore, tailFrom: egressAuth.tailFrom, incrActive: incrView !== undefined, incrSeedCount: incrView?.seedCount ?? -1, msgs });
-                    if (swap.consumed) { msgs = swap.msgs; originalMessages = msgs; egressSwapApplied = true; egTailFrom = swap.egTailFrom; }
-                }
+            // #9434: egressPlaneActive already guarantees the op-log store is present
+            // (the guard above throws when the gate is ON and it is null), so the old
+            // `if (st)` re-check was dead — and a silent-skip shape rule 0 forbids.
+            const st = getStore().egressOpLogStore()!;
+            egressAuth = resolveEgressAuthority({ session, st, sessionId, core: msgs, log, armed: egressArmed });
+            if (egressArmed && egressAuth.swappedCore !== null) {
+                const swap = egressSwapConsume({ swappedCore: egressAuth.swappedCore, tailFrom: egressAuth.tailFrom, incrActive: incrView !== undefined, incrSeedCount: incrView?.seedCount ?? -1, msgs });
+                if (swap.consumed) { msgs = swap.msgs; originalMessages = msgs; egressSwapApplied = true; egTailFrom = swap.egTailFrom; }
             }
         }
         // #3756 snapshot render + #7439 live rid stamp.
@@ -354,11 +353,12 @@ export async function runLane(inbound: WireProtocol, outbound: WireProtocol, a: 
         const establishedHead = egressAuth !== null && egressAuth.base.some((r) => r.rid === 0);
         systemToBook = shouldBookSystemHead({ clientProvidedSystem, egressArmed, establishedHead }) ? bookedSystem : "";
         if (!isTitleGen && egressPlaneGateOn()) {
-            const st = getStore().egressOpLogStore();
-            if (st) {
-                recorded = recordEgressLaneTurn({ st, sessionId, session, log, egressAuth, egressArmed, egressSwapApplied, incrementalResend: incrView !== undefined, reanchor: incrView?.reconcile === true, reconcileAnchorRid: incrView?.reconcileAnchorRid, conversation: withoutTurnSeparators(egressMessages), systemText: systemToBook, systemInput: clientProvidedSystem ? clientSystem : "", deferTo: makeEgressDeferHandler({ sessionId, egressTailKey, isReprepare, setPending: (handle, maxRid) => { preparedEgressHandle = handle; egressPendingMaxRid = maxRid; } }) });
-                egressRecordOk = recorded !== null;
-            }
+            // #9434: the guard above throws when the gate is ON and the store is null,
+            // so st is guaranteed here — the old `if (st)` skip was dead (a silent-skip
+            // shape rule 0 forbids). Record unconditionally.
+            const st = getStore().egressOpLogStore()!;
+            recorded = recordEgressLaneTurn({ st, sessionId, session, log, egressAuth, egressArmed, egressSwapApplied, incrementalResend: incrView !== undefined, reanchor: incrView?.reconcile === true, reconcileAnchorRid: incrView?.reconcileAnchorRid, conversation: withoutTurnSeparators(egressMessages), systemText: systemToBook, systemInput: clientProvidedSystem ? clientSystem : "", deferTo: makeEgressDeferHandler({ sessionId, egressTailKey, isReprepare, setPending: (handle, maxRid) => { preparedEgressHandle = handle; egressPendingMaxRid = maxRid; } }) });
+            egressRecordOk = recorded !== null;
         }
         // #9214/#9382: a fold re-anchor forces CREATE; the adapter's
         // commitReanchor defers the flag clear to here — the res-done commit
