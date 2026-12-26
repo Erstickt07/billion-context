@@ -8,7 +8,7 @@
  *  optional here because a caller may hand the checker a heterogeneous row stream
  *  (the regression test interleaves block-flow rows), and the checker reads each
  *  field defensively. */
-export interface EgressFlowRow {
+interface EgressFlowRow {
   op_seq: number;
   row_type: string;
   payload: string;
@@ -19,7 +19,7 @@ export interface EgressFlowRow {
 }
 
 /** One egress_block_flow row as consumed by checkFoldCoverage (session-scoped, ORDER BY op_seq ASC). */
-export interface EgressBlockFlowRow {
+interface EgressBlockFlowRow {
   op_seq: number;
   flow_op_seq: number | null;
   row_type: string;
@@ -27,7 +27,7 @@ export interface EgressBlockFlowRow {
   payload: string;
 }
 
-export interface FoldCoverageResult {
+interface FoldCoverageResult {
   pass: boolean;
   bad: number;
   badIds: string[];
