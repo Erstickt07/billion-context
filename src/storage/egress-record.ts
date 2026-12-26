@@ -90,6 +90,25 @@ export class EgressStoreMissingError extends Error {
     }
 }
 
+/** #9434 MINOR-2: honest store-missing diagnostic. replicasAvailable() is false
+ *  for more than one reason — a sidecar that latched disabled (structural, stays
+ *  down by design) versus one that is simply missing/unopened (a transient open
+ *  failure that recovers on its own, or a storage backend that has no sqlite
+ *  sidecar at all). Prescribing "provide an op-log store" is wrong advice for the
+ *  transient case, so the message names WHICH half is down (SessionStore.
+ *  sidecarDownReason()) and points at the two real remedies — inspect storage,
+ *  or turn the plane off — instead of guessing which one the operator needs. */
+export function egressStoreMissingMessage(
+    sessionId: string,
+    context: string,
+    sidecarDown: "sidecar-missing" | "sidecar-disabled",
+): string {
+    const state = sidecarDown === "sidecar-disabled"
+        ? "the op-log sidecar is latched disabled (structural breakage, stays down by design)"
+        : "the op-log sidecar is missing/unopened (a transient open failure, or a storage backend with no sqlite sidecar)";
+    return `[${sessionId}] ${context}: egress plane gated ON but ${state} — refusing to run with a broken identity model (rule 0 / #8991: no silent degradation). Inspect storage/sidecar status, or set BILI_ROLLOUT_EGRESS_PLANE=0 to disable the plane (#9434)`;
+}
+
 // #8098 (owner ruling 2026-12-02): the kernel content-hash id shape
 // (EGRESS_H_ROOT_RE) and the 400-class EgressIdentityFaultError now live in
 // egress-state.ts — the flow WRITE chokepoint throws them there (2026-12-09

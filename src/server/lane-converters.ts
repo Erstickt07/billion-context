@@ -82,7 +82,7 @@ import { applyAbsorbView } from "../absorb.js";
 import { markDirty, snapshotMessages, type Session } from "../session.js";
 import { MSG_IDS_BODY_FIELD, MSG_SEQS_BODY_FIELD } from "../msgid-pin.js";
 import { EgressFullTableLoadError, type EgressViewRow } from "../storage/egress-state.js";
-import { EgressStoreMissingError } from "../storage/egress-record.js";
+import { EgressStoreMissingError, egressStoreMissingMessage } from "../storage/egress-record.js";
 import type { ConversationIdentity } from "../session-id.js";
 import { conversationHeaderSource, resolveRelayAffinityPck } from "../session-id.js";
 import type { ProxyOptions } from "../config.js";
@@ -193,6 +193,13 @@ export function prepareGoogleCountTokens(
 ): Prepared {
     const sessionId = session.id;
     try {
+        // #9434 MINOR-1: a read-only preview must not answer over a broken identity
+        // model while the main lane refuses the same session. Gate ON + no store →
+        // refuse loudly, consistent with the lane (this guard makes the
+        // egressPlaneGateOn() reads below equivalent to the lane's plane-active).
+        if (egressPlaneGateOn() && getStore().egressOpLogStore() === null) {
+            throw new EgressStoreMissingError(egressStoreMissingMessage(sessionId, "countTokens preview", getStore().sidecarDownReason()));
+        }
         const { msgs } = googleToCore(parsed, { egressPlaneOn: egressPlaneGateOn() });
         // Read-only preview: the store rides in so placeholder substitution is
         // counted, but nothing is adopted (state is discarded here too).
@@ -219,6 +226,9 @@ export function prepareGoogleCountTokens(
     } catch (err) {
         // #9130 ruling: the full-table-load assertion is a hard fault — propagate, never degrade.
         if (err instanceof EgressFullTableLoadError) throw err;
+        // #9434 MINOR-1: the store-missing refusal is a hard fault too — propagate,
+        // never forward a preview computed over a broken identity model.
+        if (err instanceof EgressStoreMissingError) throw err;
         log("warn", `[${sessionId}] countTokens prune failed, forwarding unchanged: ${String(err)}`);
         return {
             body: JSON.stringify({ ...parsed }),
@@ -852,7 +862,7 @@ export function prepareResponsesCompact(
     // identical to the old behavior — no change on the normal path.
     const egressOpLog = getStore().egressOpLogStore();
     if (egressPlaneGateOn() && egressOpLog === null) {
-        throw new EgressStoreMissingError(`[${session.id}] codex compact: egress plane gated ON but no op-log store available — refusing to forge with a broken identity model (rule 0: no silent degradation; set BILI_ROLLOUT_EGRESS_PLANE=0 to disable the plane, or provide an op-log store) (#9434)`);
+        throw new EgressStoreMissingError(egressStoreMissingMessage(session.id, "codex compact", getStore().sidecarDownReason()));
     }
     const egressPlaneActive = egressPlaneGateOn() && egressOpLog !== null;
     // The state commit below is all-or-nothing: every non-forge path restores

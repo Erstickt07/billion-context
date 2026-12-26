@@ -170,7 +170,7 @@ import { BP_MAX, ROLLOUT_FEATURES, rolloutDecisions, rolloutInstallId, warnRollo
 import { SnapshotAnchorFallbackError, WS_ANCHORED_REQ_PROP } from "./server/snapshot-render.js";
 import { FoundationRejectError } from "./snapshot/plane.js";
 import { ENV_FAULT_HEADER, EnvelopeRejectError } from "./server/envelope.js";
-import { EgressAuthorityRejectError, EgressInvariantFaultError, EgressStoreMissingError, isEgressRecordingFault } from "./storage/egress-record.js";
+import { EgressAuthorityRejectError, EgressInvariantFaultError, egressStoreMissingMessage, EgressStoreMissingError, isEgressRecordingFault } from "./storage/egress-record.js";
 import { EgressFullTableLoadError } from "./storage/egress-state.js";
 import { DiscardedBodyError, IncrementalResendError } from "./server/egress-incremental.js";
 export { forward } from "./server/relay.js";
@@ -3450,6 +3450,13 @@ export function prepareCountTokens(
 ): Prepared {
     const sessionId = session.id;
     try {
+        // #9434 MINOR-1: a read-only preview must not answer over a broken identity
+        // model while the main lane refuses the same session. Gate ON + no store →
+        // refuse loudly, consistent with the lane (this guard makes the
+        // egressPlaneGateOn() reads below equivalent to the lane's plane-active).
+        if (egressPlaneGateOn() && getStore().egressOpLogStore() === null) {
+            throw new EgressStoreMissingError(egressStoreMissingMessage(sessionId, "count_tokens preview", getStore().sidecarDownReason()));
+        }
         // #8949: thread the egress-plane flag so an idless body mints NO id
         // ("" = no identity yet, the retired acp_flow placeholder's role)
         // instead of an h_ content hash; stampEgressRids below stamps it to
@@ -3490,6 +3497,9 @@ export function prepareCountTokens(
     } catch (err) {
         // #9130 ruling: the full-table-load assertion is a hard fault — propagate, never degrade.
         if (err instanceof EgressFullTableLoadError) throw err;
+        // #9434 MINOR-1: the store-missing refusal is a hard fault too — propagate,
+        // never forward a preview computed over a broken identity model.
+        if (err instanceof EgressStoreMissingError) throw err;
         log("warn", `[${sessionId}] count_tokens prune failed, forwarding unchanged: ${String(err)}`);
         const fallback: AnthropicRequestBody = { ...parsed };
         delete (fallback as Record<string, unknown>).prompt_cache_key;
